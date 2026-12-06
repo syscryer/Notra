@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
 use crate::session_store::SessionStore;
@@ -330,6 +332,74 @@ fn persisted_window_state_flags() -> tauri_plugin_window_state::StateFlags {
         | tauri_plugin_window_state::StateFlags::MAXIMIZED
 }
 
+const TRAY_ID: &str = "notra";
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Err(error) = window.show() {
+        eprintln!("显示窗口失败：{error}");
+        return;
+    }
+    if let Err(error) = window.unminimize().and_then(|_| window.set_focus()) {
+        eprintln!("激活窗口失败：{error}");
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Err(error) = tray.set_visible(false) {
+            eprintln!("隐藏托盘图标失败：{error}");
+        }
+    }
+}
+
+fn show_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        return tray.set_visible(true);
+    }
+    let open = MenuItem::with_id(app, "tray-open", "打开 Notra", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出 Notra", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let icon = app
+        .default_window_icon()
+        .ok_or_else(|| std::io::Error::other("缺少应用图标"))?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon.clone())
+        .tooltip("Notra")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                restore_main_window(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-open" => restore_main_window(app),
+            "tray-quit" => {
+                restore_main_window(app);
+                if let Err(error) = app.emit("tray-quit", ()) {
+                    eprintln!("请求退出失败：{error}");
+                }
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {
+    // Never hide the last window without a working way to bring it back.
+    show_tray(window.app_handle()).map_err(|error| error.to_string())?;
+    window.hide().map_err(|error| error.to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -347,11 +417,7 @@ pub fn run() {
                 }
                 let _ = app.emit("open-request", ());
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            restore_main_window(app);
         }))
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -362,6 +428,9 @@ pub fn run() {
                 let window_clone = window.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if window_clone.app_handle().tray_by_id(TRAY_ID).is_some() {
+                        return;
+                    }
                     match window_clone.is_visible() {
                         Ok(false) => {
                             eprintln!("前端未在 1500ms 内显示窗口，启用启动超时显窗");
@@ -415,6 +484,7 @@ pub fn run() {
             supported_languages,
             supported_encodings,
             show_window,
+            hide_to_tray,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Notra");

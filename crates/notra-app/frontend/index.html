@@ -639,9 +639,20 @@
           <section class="settings-panel" data-settings-panel="system">
             <header class="settings-section-head">
               <strong>系统集成</strong>
-              <span>由你决定 Notra 如何出现在 Windows 资源管理器中</span>
+              <span>设置窗口行为和 Windows 资源管理器选项</span>
             </header>
             <div class="settings-list">
+              <div class="settings-row">
+                <span class="settings-row-icon icon-slot" data-icon="Minus"></span>
+                <div>
+                  <strong>最小化到托盘</strong>
+                  <span>最小化或关闭窗口时保留后台运行。右键托盘图标可退出。</span>
+                </div>
+                <div class="seg-control" id="settingsTrayControl" role="group" aria-label="最小化到托盘">
+                  <button data-value="on">开启</button>
+                  <button data-value="off">关闭</button>
+                </div>
+              </div>
               <div class="settings-row shell-integration-row">
                 <span class="settings-row-icon icon-slot" data-icon="MousePointerClick"></span>
                 <div>

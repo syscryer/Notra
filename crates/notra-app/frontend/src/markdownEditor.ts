@@ -25,6 +25,7 @@ import type TableBodyCell from "../vendor/marktext-muya/src/block/gfm/table/cell
 import { cancelPendingDiagramRenders } from "../vendor/marktext-muya/src/block/extra/diagram/diagramPreview";
 import { BLOCK_DOM_PROPERTY } from "../vendor/marktext-muya/src/config";
 import { getCursorReference } from "../vendor/marktext-muya/src/selection";
+import type { IPathCursor } from "../vendor/marktext-muya/src/selection/types";
 import { encodeImageSrc, getImageInfo, type IImageInfo } from "../vendor/marktext-muya/src/utils/image";
 import {
   classifyMermaidDiagramSize,
@@ -60,6 +61,12 @@ export type MarkdownSearchMatch = {
 export type MarkdownOutlineItem = {
   level: number;
   text: string;
+};
+
+export type MarkdownEditorViewState = {
+  scrollTop: number;
+  scrollLeft: number;
+  selection?: IPathCursor;
 };
 
 export type MarkdownPreviewOptions = {
@@ -465,6 +472,44 @@ export class MarkdownEditorBridge {
 
   get root() {
     return this.muya.domNode;
+  }
+
+  saveViewState(): MarkdownEditorViewState {
+    const selection = this.muya.getSelection();
+    const cached = this.muya.editor.selection;
+    const anchor = selection?.anchor ?? (cached.anchorBlock && cached.anchor
+      ? { path: cached.anchorPath, offset: cached.anchor.offset } : null);
+    const focus = selection?.focus ?? (cached.focusBlock && cached.focus
+      ? { path: cached.focusPath, offset: cached.focus.offset } : null);
+    return {
+      scrollTop: this.root.scrollTop,
+      scrollLeft: this.root.scrollLeft,
+      // Store paths and offsets only. Live block references would retain the
+      // disposed editor's document tree, images and plugin state.
+      selection: anchor && focus ? {
+        anchorPath: [...anchor.path], anchor: { offset: anchor.offset },
+        focusPath: [...focus.path], focus: { offset: focus.offset },
+      } : undefined,
+    };
+  }
+
+  restoreViewState(viewState: MarkdownEditorViewState) {
+    const cursor = viewState.selection;
+    const page = this.muya.editor.scrollPage;
+    if (cursor && page) {
+      const anchorBlock = page.queryBlock([...cursor.anchorPath]);
+      const focusBlock = page.queryBlock([...cursor.focusPath]);
+      if (anchorBlock?.isContent() && focusBlock?.isContent()) {
+        this.muya.editor.selection.setSelection(
+          { block: anchorBlock, path: anchorBlock.path, offset: Math.min(cursor.anchor.offset, anchorBlock.text.length) },
+          { block: focusBlock, path: focusBlock.path, offset: Math.min(cursor.focus.offset, focusBlock.text.length) },
+        );
+      }
+    }
+    // Selection restoration may scroll the caret into view. Restore the reading
+    // position afterwards, which can be far from the last edited paragraph.
+    this.root.scrollTop = viewState.scrollTop;
+    this.root.scrollLeft = viewState.scrollLeft;
   }
 
   getMarkdown() {

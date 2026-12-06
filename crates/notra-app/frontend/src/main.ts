@@ -102,6 +102,7 @@ import {
 } from "lucide";
 import type {
   MarkdownEditorBridge,
+  MarkdownEditorViewState,
   MarkdownSearchMatch,
   MarkdownSearchOptions,
 } from "./markdownEditor";
@@ -239,6 +240,7 @@ interface OpenDocument extends DocumentDto {
   savedText: string;
   languageLocked: boolean;
   viewState?: monaco.editor.ICodeEditorViewState;
+  markdownViewState?: MarkdownEditorViewState;
   encodingStatus: "编码已识别" | "重新解释" | "转换待保存";
 }
 
@@ -314,6 +316,7 @@ interface SessionSnapshot {
   activeDraftId: string | null;
   darkMode: boolean;
   contextMenuEnabled?: boolean;
+  minimizeToTray?: boolean;
   defaultAppCandidateEnabled?: boolean;
   rightSidebarOpen: boolean;
   rightTool: RightTool;
@@ -822,6 +825,7 @@ const state = {
     detail: "正在检测 Windows 右键菜单状态",
   } as ShellIntegrationStatusDto,
   contextMenuEnabled: true,
+  minimizeToTray: false,
   shellIntegrationLoaded: false,
   shellIntegrationBusy: false,
   defaultAppCandidate: {
@@ -852,6 +856,7 @@ let textInputResolver: ((value: string | null) => void) | null = null;
 let searchDecorations: monaco.editor.IEditorDecorationsCollection | null = null;
 let activeSearchDecoration: monaco.editor.IEditorDecorationsCollection | null = null;
 let windowCloseConfirmed = false;
+let windowActionPending = false;
 let commandActions: Array<() => void> = [];
 let commandActiveIndex = 0;
 let commandPaletteMode: "commands" | "files" = "commands";
@@ -1830,13 +1835,14 @@ function bindActions() {
     syncCurrentFindControls();
     replaceAllCurrentFile();
   });
-  $("currentFindInput").addEventListener("input", scheduleCurrentFind);
+  bindCurrentFindInput($<HTMLInputElement>("currentFindInput"));
   $("currentReplaceInput").addEventListener("input", syncCurrentFindControls);
   ["currentMatchCaseInput", "currentWholeWordInput", "currentRegexInput"].forEach((id) => {
     $(id).addEventListener("change", scheduleCurrentFind);
   });
   $("currentFindInput").addEventListener("keydown", (event) => {
     const keyboardEvent = event as KeyboardEvent;
+    if (keyboardEvent.isComposing || keyboardEvent.keyCode === 229) return;
     if (keyboardEvent.altKey && keyboardEvent.key === "ArrowDown") {
       event.preventDefault();
       openCurrentFindHistory();
@@ -1900,6 +1906,11 @@ function bindActions() {
   bindSegmentedSetting("settingsWordWrapControl", (value) => setWordWrap(value === "on"));
   bindSegmentedSetting("settingsColumnSelectionControl", (value) => setColumnSelection(value === "on"));
   bindSegmentedSetting("settingsDragAndDropControl", (value) => setDragAndDrop(value === "on"));
+  bindSegmentedSetting("settingsTrayControl", (value) => {
+    state.minimizeToTray = value === "on";
+    renderSettingsMenu();
+    scheduleSessionSave();
+  });
   bindSegmentedSetting("settingsMinimapControl", (value) => setMinimap(value === "on"));
   bindSegmentedSetting("settingsCaretAnimationControl", (value) => setSmoothCaretAnimation(value === "on"));
   bindSegmentedSetting("settingsWhitespaceControl", (value) => setWhitespace(value as RenderWhitespaceMode));
@@ -2061,6 +2072,7 @@ function bindActions() {
     $(id).addEventListener("change", scheduleSessionSave);
   });
   $("findInput").addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (handleSearchHistoryKeydown(event as KeyboardEvent, "find")) return;
     if ((event as KeyboardEvent).key !== "Enter") return;
     event.preventDefault();
@@ -2080,6 +2092,7 @@ function bindActions() {
   });
   $("closeWorkspaceButton").addEventListener("click", () => void closeWorkspace());
   $("replaceInput").addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (handleSearchHistoryKeydown(event as KeyboardEvent, "replace")) return;
     if ((event as KeyboardEvent).key !== "Enter" || state.findView !== "workspace-replace") return;
     event.preventDefault();
@@ -2108,6 +2121,7 @@ function bindActions() {
     });
   });
   document.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (handleContextMenuKeydown(event)) return;
     if (event.key === "F2" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
       const focusedTreeItem = document.activeElement?.closest<HTMLButtonElement>(".tree-item");
@@ -3038,9 +3052,9 @@ function bindWindowControls() {
     event.preventDefault();
     toggleTitlebarMaximize();
   });
-  $("windowMinimize").addEventListener("click", () => void appWindow.minimize());
+  $("windowMinimize").addEventListener("click", () => void requestWindowAction("minimize"));
   $("windowMaximize").addEventListener("click", () => void appWindow.toggleMaximize());
-  $("windowClose").addEventListener("click", () => void requestWindowClose());
+  $("windowClose").addEventListener("click", () => void requestWindowAction("close"));
 }
 
 function toggleTitlebarMaximize() {
@@ -3257,23 +3271,44 @@ function setRightSidebarWidth(
 }
 
 function bindWindowCloseGuard() {
-  void appWindow.onCloseRequested(async (event) => {
+  void listen("tray-quit", () => void requestWindowAction("quit"));
+  void appWindow.onCloseRequested((event) => {
     if (windowCloseConfirmed) return;
     event.preventDefault();
-    const canClose = await confirmCloseAll();
-    if (!canClose) return;
-    windowCloseConfirmed = true;
-    await flushSessionBeforeClose();
-    await appWindow.close();
+    void requestWindowAction("close");
   });
 }
 
-async function requestWindowClose() {
-  const canClose = await confirmCloseAll();
-  if (!canClose) return;
-  windowCloseConfirmed = true;
-  await flushSessionBeforeClose();
-  await appWindow.close();
+async function requestWindowAction(action: "minimize" | "close" | "quit") {
+  if (windowActionPending || windowCloseConfirmed) return;
+  windowActionPending = true;
+  const toTray = state.minimizeToTray && action !== "quit";
+  try {
+    if (toTray) {
+      await invoke("hide_to_tray");
+      return;
+    }
+    if (action === "minimize") {
+      await appWindow.minimize();
+      return;
+    }
+    if (!(await confirmCloseAll())) return;
+    await flushSessionBeforeClose();
+    windowCloseConfirmed = true;
+    await appWindow.close();
+  } catch (error) {
+    windowCloseConfirmed = false;
+    const message = integrationErrorMessage(toTray ? "最小化到托盘" : "操作窗口", error);
+    log(message);
+    if (toTray && await askConfirm({
+      title: "无法最小化到托盘",
+      subtitle: "窗口仍然打开。可在设置中关闭托盘功能。",
+      body: message,
+      okLabel: "最小化到任务栏",
+    })) await appWindow.minimize();
+  } finally {
+    windowActionPending = false;
+  }
 }
 
 async function flushSessionBeforeClose() {
@@ -4562,7 +4597,7 @@ function convertEncoding(encoding: EncodingLabel) {
   log(`转为 ${encoding}，保存时写入`);
 }
 
-function findCurrent(showPanel = false, recordHistory = true) {
+function findCurrent(showPanel = false, incremental = false) {
   const query = ($("findInput") as HTMLInputElement).value;
   if (!query) {
     log("查找内容不能为空");
@@ -4576,7 +4611,7 @@ function findCurrent(showPanel = false, recordHistory = true) {
     log(patternError);
     return;
   }
-  if (recordHistory) commitSearchHistory();
+  if (!incremental) commitSearchHistory();
   const doc = activeDocument();
   const activeMarkdownEditor = isMarkdownWysiwygActive(doc) ? markdownEditor : null;
   let matches: TextMatchDto[] = [];
@@ -4612,7 +4647,7 @@ function findCurrent(showPanel = false, recordHistory = true) {
     ],
   }, "current", activeIndex, showPanel);
   if (!activeMarkdownEditor && matches.length > 0) {
-    void openSearchResult(activeIndex);
+    void openSearchResult(activeIndex, !incremental);
   }
   log(`当前文件查找 ${total} 个命中`);
 }
@@ -4789,7 +4824,7 @@ async function navigateSearchResult(delta: number) {
   await openSearchResult(nextIndex);
 }
 
-async function openSearchResult(index: number) {
+async function openSearchResult(index: number, focusEditor = true) {
   const items = flattenSearchResults();
   if (items.length === 0) return;
   const normalized = ($("wrapSearchInput") as HTMLInputElement).checked
@@ -4807,7 +4842,7 @@ async function openSearchResult(index: number) {
     scrollActiveResultIntoView();
     return;
   }
-  await openResult(item.path, item.match.line, item.match.column);
+  await openResult(item.path, item.match.line, item.match.column, focusEditor);
   renderSearchDecorations();
   scrollActiveResultIntoView();
 }
@@ -6247,6 +6282,9 @@ function renderSettingsMenu() {
   setSegmentedValue("settingsWordWrapControl", state.wordWrap ? "on" : "off");
   setSegmentedValue("settingsColumnSelectionControl", state.columnSelection ? "on" : "off");
   setSegmentedValue("settingsDragAndDropControl", state.dragAndDrop ? "on" : "off");
+  setSegmentedValue("settingsTrayControl", state.minimizeToTray ? "on" : "off");
+  $("windowClose").title = state.minimizeToTray ? "关闭到托盘" : "关闭";
+  $("windowMinimize").title = state.minimizeToTray ? "最小化到托盘" : "最小化";
   setSegmentedValue("settingsMinimapControl", state.minimap ? "on" : "off");
   setSegmentedValue("settingsCaretAnimationControl", state.smoothCaretAnimation ? "on" : "off");
   setSegmentedValue("settingsWhitespaceControl", state.renderWhitespace);
@@ -6313,6 +6351,7 @@ function renderSystemIntegrationControl(
 function setSegmentedValue(id: string, value: string) {
   $(id).querySelectorAll<HTMLButtonElement>("button[data-value]").forEach((button) => {
     button.classList.toggle("active", button.dataset.value === value);
+    button.setAttribute("aria-pressed", String(button.dataset.value === value));
   });
 }
 
@@ -7047,14 +7086,14 @@ function renderMarkdownOutline() {
   });
 }
 
-async function openResult(path: string, line: number, column: number) {
+async function openResult(path: string, line: number, column: number, focusEditor = true) {
   const current = activeDocument();
   if (current.path !== path && current.title !== path) {
     await openPath(path);
   }
   editor.revealPositionInCenter({ lineNumber: line, column });
   editor.setPosition({ lineNumber: line, column });
-  editor.focus();
+  if (focusEditor) editor.focus();
 }
 
 function renderSearchDecorations() {
@@ -7129,6 +7168,7 @@ function renderMarkdownSurface() {
   else if (wantsWysiwyg && !state.restoring) void ensureMarkdownEditor(doc);
 
   const showWysiwyg = wantsWysiwyg && markdownEditorDocumentId === doc.id && Boolean(markdownEditor);
+  if (!showWysiwyg && editor.getModel() !== doc.model) attachEditorModel(doc);
   $("editor").style.zIndex = showWysiwyg ? "0" : "2";
   $("editor").setAttribute("aria-hidden", String(showWysiwyg));
   $("markdownWysiwyg").style.zIndex = showWysiwyg ? "2" : "0";
@@ -7229,6 +7269,7 @@ function activateMarkdownEditor(entry: MarkdownEditorCacheEntry, doc: OpenDocume
   }
   entry.lastUsed = performance.now();
   syncMarkdownEditorFromModel(doc, focus);
+  if (!alreadyActive && doc.markdownViewState) entry.bridge.restoreViewState(doc.markdownViewState);
 }
 
 function evictMarkdownEditorCache(keepDocumentId: number) {
@@ -7250,6 +7291,8 @@ function disposeInactiveMarkdownEditors(keepDocumentId: number) {
 function disposeMarkdownEditor(documentId: number) {
   const entry = markdownEditorCache.get(documentId);
   if (!entry) return;
+  const doc = state.documents.find((item) => item.id === documentId);
+  if (doc) doc.markdownViewState = entry.bridge.saveViewState();
   if (markdownEditorDocumentId === documentId) {
     markdownImageObserver?.disconnect();
     markdownImageObserver = null;
@@ -7827,6 +7870,15 @@ function toggleFindOpen(options: { prefillFromSelection?: boolean } = {}) {
   if (!workspace) scheduleCurrentFind();
 }
 
+function bindCurrentFindInput(input: HTMLInputElement) {
+  // A timer from the previous keystroke can fire in the middle of a new IME session.
+  input.addEventListener("compositionstart", () => window.clearTimeout(currentFindTimer));
+  input.addEventListener("input", (event) => {
+    if (!(event as InputEvent).isComposing) scheduleCurrentFind();
+  });
+  input.addEventListener("compositionend", scheduleCurrentFind);
+}
+
 function scheduleCurrentFind() {
   syncCurrentFindControls();
   window.clearTimeout(currentFindTimer);
@@ -7838,7 +7890,7 @@ function scheduleCurrentFind() {
     }
     const input = $("currentFindInput") as HTMLInputElement;
     const keepInputFocus = document.activeElement === input;
-    findCurrent(false, false);
+    findCurrent(false, true);
     if (keepInputFocus) input.focus();
   }, 90);
 }
@@ -8873,6 +8925,7 @@ function applySessionSnapshotSettings(snapshot: Partial<SessionSnapshot>) {
     ? Math.max(0, snapshot.markdownPreviewWidth ?? 0)
     : 0;
   state.contextMenuEnabled = snapshot.contextMenuEnabled ?? true;
+  state.minimizeToTray = snapshot.minimizeToTray === true;
   state.defaultAppCandidateEnabled = snapshot.defaultAppCandidateEnabled ?? true;
   setRightSidebarWidth(state.rightSidebarWidth);
   applyExplorerWidth();
@@ -9227,6 +9280,7 @@ async function saveSession() {
     activeDraftId: active && !active.path ? ensureDraftId(active) : null,
     darkMode: state.darkMode,
     contextMenuEnabled: state.contextMenuEnabled,
+    minimizeToTray: state.minimizeToTray,
     defaultAppCandidateEnabled: state.defaultAppCandidateEnabled,
     rightSidebarOpen: !$("findPopover").classList.contains("hidden"),
     rightTool: state.rightTool,

@@ -15,7 +15,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 notra-core.workspace = true
-tauri = { workspace = true, features = ["protocol-asset"] }
+tauri = { workspace = true, features = ["protocol-asset", "tray-icon"] }
 rfd.workspace = true
 regex.workspace = true
 serde.workspace = true

@@ -227,3 +227,179 @@ test("a new drag cancels a previous pending landing without applying its stale r
   drag.settle();
   assert.deepEqual(drag.state.documents.map((doc) => doc.id), [1, 2]);
 });
+
+function markdownViewBridge() {
+  const markdownSource = fs.readFileSync(new URL("../src/markdownEditor.ts", import.meta.url), "utf8");
+  const markdownTree = ts.createSourceFile("markdownEditor.ts", markdownSource, ts.ScriptTarget.Latest, true);
+  const bridge = markdownTree.statements.find((node) => ts.isClassDeclaration(node) && node.name?.text === "MarkdownEditorBridge");
+  const methods = bridge.members.filter((node) => ["saveViewState", "restoreViewState"].includes(node.name?.getText(markdownTree)));
+  assert.equal(methods.length, 2);
+  const javascript = ts.transpileModule(`class ViewBridge { ${methods.map((node) => node.getText(markdownTree)).join("\n")} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  return vm.runInNewContext(`${javascript}; ViewBridge.prototype`);
+}
+
+test("Markdown tab snapshots keep scroll positions and selection coordinates without retaining live blocks", () => {
+  const prototype = markdownViewBridge();
+  const anchorBlock = { path: [8, "children", 0], text: "paragraph", domNode: {} };
+  const focusBlock = { path: [10, "children", 0], text: "other paragraph", domNode: {} };
+  const root = { scrollTop: 3200, scrollLeft: 12 };
+  const saved = prototype.saveViewState.call({ root, muya: {
+    getSelection: () => ({ anchor: { block: anchorBlock, path: anchorBlock.path, offset: 3 }, focus: { block: focusBlock, path: focusBlock.path, offset: 7 } }),
+    editor: { selection: {} },
+  } });
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), {
+    scrollTop: 3200, scrollLeft: 12,
+    selection: { anchorPath: [8, "children", 0], anchor: { offset: 3 }, focusPath: [10, "children", 0], focus: { offset: 7 } },
+  });
+  anchorBlock.path[0] = 99;
+  assert.equal(saved.selection.anchorPath[0], 8);
+  let restored;
+  const newAnchor = { path: [8, "children", 0], text: "paragraph", isContent: () => true };
+  const newFocus = { path: [10, "children", 0], text: "other paragraph", isContent: () => true };
+  prototype.restoreViewState.call({ root, muya: { editor: {
+    scrollPage: { queryBlock: (path) => path.shift() === 8 ? newAnchor : newFocus },
+    selection: { setSelection: (...selection) => { restored = selection; root.scrollTop = 9000; } },
+  } } }, saved);
+  assert.equal(restored[0].block, newAnchor);
+  assert.equal(restored[1].block, newFocus);
+  assert.equal(root.scrollTop, 3200);
+  assert.equal(root.scrollLeft, 12);
+  assert.equal(saved.selection.anchorPath[0], 8);
+});
+
+test("Markdown view snapshots keep a blurred caret and restore reading positions without a selection", () => {
+  const prototype = markdownViewBridge();
+  const root = { scrollTop: 1800, scrollLeft: 0 };
+  const saved = prototype.saveViewState.call({ root, muya: {
+    getSelection: () => null,
+    editor: { selection: { anchorBlock: {}, anchorPath: [2], anchor: { offset: 4 }, focusBlock: {}, focusPath: [2], focus: { offset: 4 } } },
+  } });
+  assert.equal(saved.selection.anchor.offset, 4);
+  prototype.restoreViewState.call({ root, muya: { editor: { scrollPage: { queryBlock: () => null } } } }, saved);
+  assert.equal(root.scrollTop, 1800);
+  const noSelection = prototype.saveViewState.call({ root, muya: { getSelection: () => null, editor: { selection: {} } } });
+  assert.equal(noSelection.selection, undefined);
+});
+
+test("disposing and rebuilding a Markdown tab restores its own view once after content synchronization", () => {
+  const events = [];
+  const saved = { scrollTop: 3200, scrollLeft: 0 };
+  const doc = { id: 1 };
+  const old = { documentId: 1, bridge: { saveViewState: () => { events.push("save"); return saved; }, destroy: () => events.push("destroy") }, pane: { remove() {} } };
+  const cache = new Map([[1, old]]);
+  const context = load(["disposeMarkdownEditor", "activateMarkdownEditor"], {
+    state: { documents: [doc], darkMode: false, fontSize: 14 },
+    markdownEditorCache: cache, markdownEditor: old.bridge, markdownEditorDocumentId: 1,
+    markdownImageObserver: null, markdownImageRefreshFrame: 0,
+    window: { cancelAnimationFrame() {} }, resolveEditorFontStack: () => "monospace",
+    performance: { now: () => 1 }, observeMarkdownImages() {},
+    syncMarkdownEditorFromModel: () => events.push("sync"),
+  });
+  context.disposeMarkdownEditor(1);
+  assert.deepEqual(events, ["save", "destroy"]);
+  assert.equal(doc.markdownViewState, saved);
+  assert.equal(cache.size, 0);
+  const entry = { documentId: 1, pane: { style: {}, setAttribute() {} }, bridge: {
+    root: {}, updateAppearance() {}, hideFloatTools() {},
+    restoreViewState: (snapshot) => { assert.equal(snapshot, saved); events.push("restore"); },
+  } };
+  cache.set(1, entry);
+  context.activateMarkdownEditor(entry, doc, true);
+  context.activateMarkdownEditor(entry, doc);
+  assert.deepEqual(events, ["save", "destroy", "sync", "restore", "sync"]);
+});
+
+test("a loading Markdown tab displays its own source instead of the previously viewed document", () => {
+  const doc = { id: 1, model: {}, readOnly: false };
+  let model = {};
+  const elements = new Map();
+  const context = load(["renderMarkdownSurface"], {
+    activeDocument: () => doc, isMarkdownLikeDocument: () => true,
+    state: { markdownEditMode: "wysiwyg", restoring: false }, editor: { getModel: () => model },
+    markdownEditorCache: new Map(), markdownEditorDocumentId: 0, markdownEditor: null,
+    disposeInactiveMarkdownEditors() {}, ensureMarkdownEditor() {},
+    attachEditorModel: (document) => { model = document.model; },
+    $: (id) => {
+      if (!elements.has(id)) elements.set(id, { style: {}, setAttribute() {}, parentElement: { classList: { toggle() {} } } });
+      return elements.get(id);
+    },
+    renderMarkdownPreview() {}, requestEditorLayout() {},
+  });
+  context.renderMarkdownSurface();
+  assert.equal(model, doc.model);
+});
+
+test("IME composition cancels stale find timers and searches once after commit", () => {
+  const input = new EventTarget();
+  let pending;
+  const queries = [];
+  const context = load(["bindCurrentFindInput", "scheduleCurrentFind"], {
+    currentFindTimer: 0,
+    window: {
+      setTimeout(fn) { pending = fn; return 1; },
+      clearTimeout() { pending = undefined; },
+    },
+    document: { activeElement: input },
+    $: id => id === "currentFindInput" ? input : { classList: { contains: () => false } },
+    syncCurrentFindControls() {},
+    findCurrent() { queries.push(input.value); },
+  });
+  input.focus = () => {};
+  context.bindCurrentFindInput(input);
+  input.value = "a";
+  input.dispatchEvent(new Event("input"));
+  assert.ok(pending);
+  input.dispatchEvent(new Event("compositionstart"));
+  for (const value of ["an", "ani"]) {
+    input.value = value;
+    input.dispatchEvent(Object.assign(new Event("input"), { isComposing: true }));
+    assert.equal(pending, undefined);
+  }
+  input.value = "a你";
+  input.dispatchEvent(new Event("compositionend"));
+  assert.ok(pending);
+  input.dispatchEvent(new Event("input"));
+  pending();
+  assert.deepEqual(queries, ["a你"]);
+});
+
+test("tray actions keep edits in memory and explicit quit respects cancellation", async () => {
+  const events = [];
+  let allow = false;
+  const context = load(["requestWindowAction"], {
+    state: { minimizeToTray: true }, windowCloseConfirmed: false, windowActionPending: false,
+    invoke: async command => events.push(command),
+    confirmCloseAll: async () => { events.push("prompt"); return allow; },
+    flushSessionBeforeClose: async () => events.push("flush"),
+    appWindow: { close: async () => events.push("close"), minimize: async () => events.push("minimize") },
+  });
+  await context.requestWindowAction("minimize");
+  await context.requestWindowAction("close");
+  await context.requestWindowAction("quit");
+  assert.deepEqual(events, ["hide_to_tray", "hide_to_tray", "prompt"]);
+  allow = true;
+  context.state.minimizeToTray = false;
+  await context.requestWindowAction("minimize");
+  context.state.minimizeToTray = true;
+  await Promise.all([context.requestWindowAction("quit"), context.requestWindowAction("close")]);
+  assert.deepEqual(events.slice(3), ["minimize", "prompt", "flush", "close"]);
+});
+
+test("tray creation failure keeps the window open unless the user chooses the taskbar", async () => {
+  let confirmed = false;
+  let minimized = 0;
+  const context = load(["requestWindowAction", "integrationErrorMessage"], {
+    state: { minimizeToTray: true }, windowCloseConfirmed: false, windowActionPending: false,
+    invoke: async () => { throw new Error("tray unavailable"); },
+    log() {},
+    askConfirm: async ({ body }) => { assert.match(body, /tray unavailable/); return confirmed; },
+    appWindow: { minimize: async () => minimized++ },
+  });
+  await context.requestWindowAction("close");
+  assert.equal(minimized, 0);
+  confirmed = true;
+  await context.requestWindowAction("minimize");
+  assert.equal(minimized, 1);
+});

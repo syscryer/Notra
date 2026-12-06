@@ -90,6 +90,12 @@ body {
   --editor-color-30: color-mix(in srgb, var(--text-3) 50%, transparent);
   --editor-color-10: var(--line);
   --editor-color-04: var(--surface-2);
+  --h1-color: var(--text);
+  --h2-color: var(--text);
+  --h3-color: var(--text);
+  --h4-color: var(--text);
+  --h5-color: var(--text);
+  --h6-color: var(--text);
   --editor-bg-color: var(--editor);
   --delete-color: var(--danger);
   --icon-color: var(--text-3);
