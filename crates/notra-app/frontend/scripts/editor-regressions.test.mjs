@@ -228,6 +228,48 @@ test("a new drag cancels a previous pending landing without applying its stale r
   assert.deepEqual(drag.state.documents.map((doc) => doc.id), [1, 2]);
 });
 
+test("Markdown table tools follow the header only while they fit inside the editor", () => {
+  const source = fs.readFileSync(new URL("../src/markdownEditor.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("markdownEditor.ts", source, ts.ScriptTarget.Latest, true);
+  const toolbar = tree.statements.find((node) => ts.isClassDeclaration(node) && node.name?.text === "EditorTableToolbar");
+  const code = ts.transpileModule(toolbar.getText(tree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let update;
+  const Toolbar = vm.runInNewContext(`${code}; EditorTableToolbar`, {
+    TableColumnToolbar: class { hide() {} },
+    autoUpdate: (_, __, callback) => {
+      update = callback;
+      update();
+      return () => { update = null; };
+    },
+  });
+  const tools = new Toolbar();
+  const pane = { left: 100, top: 116, bottom: 610 };
+  const table = { left: 140, right: 760, top: 272 };
+  tools.muya = { domNode: { clientWidth: 700, getBoundingClientRect: () => pane }, eventCenter: { emit() {} } };
+  tools.floatBox = { style: {} };
+  tools.container = { style: {}, offsetHeight: 22 };
+  tools.show({ getBoundingClientRect: () => table });
+  const style = tools.floatBox.style;
+  assert.equal(style.visibility, "visible");
+  assert.equal(style.top, "248px");
+  for (const top of [130, 80, -500, 620]) {
+    table.top = top;
+    update();
+    assert.equal(style.visibility, "hidden");
+    assert.equal(tools.capturesContentKeydown, false);
+  }
+  table.top = 150;
+  tools.muya.domNode.clientWidth = 450;
+  update();
+  assert.equal(style.visibility, "visible");
+  assert.equal(tools.container.style.width, "410px");
+  pane.top = 156;
+  update();
+  assert.equal(style.visibility, "hidden");
+  tools.hide();
+  assert.equal(update, null);
+});
+
 function markdownViewBridge() {
   const markdownSource = fs.readFileSync(new URL("../src/markdownEditor.ts", import.meta.url), "utf8");
   const markdownTree = ts.createSourceFile("markdownEditor.ts", markdownSource, ts.ScriptTarget.Latest, true);

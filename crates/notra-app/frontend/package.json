@@ -13,6 +13,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 1420"
   },
   "dependencies": {
+    "@floating-ui/dom": "^1.7.6",
     "@muyajs/core": "file:vendor/marktext-muya",
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.3.1",

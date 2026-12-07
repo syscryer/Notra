@@ -1,3 +1,4 @@
+import { autoUpdate } from "@floating-ui/dom";
 import {
   CodeBlockLanguageSelector,
   EmojiSelector,
@@ -159,6 +160,48 @@ type MarkdownSelectionRange = {
   focusOffset: number;
 };
 
+// Muya mounts floats on document.body. Keep the table controls attached to
+// the visible header rather than flipping them across the window chrome.
+class EditorTableToolbar extends TableColumnToolbar {
+  private stopTracking?: () => void;
+
+  override show(table: HTMLElement) {
+    const box = this.floatBox!;
+    const tools = this.container!;
+    const pane = this.muya.domNode;
+    this.stopTracking?.();
+    this.stopTracking = autoUpdate(table, box, () => {
+      const bounds = pane.getBoundingClientRect();
+      const header = table.getBoundingClientRect();
+      const top = header.top - tools.offsetHeight - 2;
+      const left = Math.max(header.left, bounds.left);
+      const minWidth = 180; // Muya's minimum for both button groups.
+      const width = Math.min(Math.max(minWidth, header.right - left), bounds.left + pane.clientWidth - left);
+      const visible = top >= bounds.top && header.top < bounds.bottom && header.right > left && width >= minWidth;
+      box.style.visibility = visible ? "visible" : "hidden";
+      this.capturesContentKeydown = visible;
+      if (!visible) return;
+
+      tools.style.width = `${width}px`;
+      Object.assign(box.style, { top: `${top}px`, left: `${left}px`, opacity: "1" });
+    });
+    this.status = true;
+    this.muya.eventCenter.emit("muya-float", this, true);
+  }
+
+  override hide() {
+    this.stopTracking?.();
+    this.stopTracking = undefined;
+    this.floatBox!.style.visibility = "hidden";
+    super.hide();
+  }
+
+  override destroy() {
+    this.hide();
+    super.destroy();
+  }
+}
+
 function registerPlugin(plugin: unknown, options: Record<string, unknown> = {}) {
   const registered = Muya.plugins.some((item) => item.plugin === plugin);
   if (!registered) Muya.use(plugin as MarkdownPlugin, options);
@@ -182,7 +225,7 @@ function registerPlugins(options: Pick<MarkdownEditorOptions, "pickImagePath" | 
   registerPlugin(ParagraphFrontMenu);
   registerPlugin(ParagraphQuickInsertMenu);
   registerPlugin(TableChessboard);
-  registerPlugin(TableColumnToolbar);
+  registerPlugin(EditorTableToolbar);
   registerPlugin(TableDragBar);
   registerPlugin(PreviewToolBar);
 }

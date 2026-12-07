@@ -1500,6 +1500,13 @@ html[data-markdown-width="full"] .markdown-preview {
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
 }
 
+.mu-float-wrapper.mu-table-column-tools-container {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.mu-float-wrapper.mu-table-column-tools-container,
 .mu-float-wrapper.mu-table-drag-container {
   background: transparent;
   border: 0 !important;
